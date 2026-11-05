@@ -1,105 +1,138 @@
-import configparser
+import math
 import time
-
 import cv2
+from adapters.camera_in import CameraInputAdapter
+from core.kinematics import KinematicCalculator
+from core.fsm_fall import FallStateMachine, SystemState
 
-from adapters.camera_in import CameraInput
-from adapters.mqtt_out import MqttPublisher
-from core.fsm_fall import FallStateMachine
-from core.kinematics import detect_fall_risk
+# Definición de las aristas del grafo corporal (pares de índices de MediaPipe)
+POSE_CONNECTIONS = [
+    (11, 12),           # Hombro izquierdo - hombro derecho
+    (11, 13), (13, 15), # Brazo izquierdo (hombro -> codo -> muñeca)
+    (12, 14), (14, 16), # Brazo derecho (hombro -> codo -> muñeca)
+    (11, 23), (12, 24), # Tronco (hombros a caderas)
+    (23, 24),           # Cadera izquierda - cadera derecha
+    (23, 25), (25, 27), # Pierna izquierda (cadera -> rodilla -> tobillo)
+    (24, 26), (26, 28)  # Pierna derecha (cadera -> rodilla -> tobillo)
+]
 
+def draw_skeleton(frame, landmarks):
+    h, w, _ = frame.shape
 
-def load_config(path="config/settings.ini"):
-    config = configparser.ConfigParser()
-    config.read(path)
-    return config
+    # 1. Dibujar aristas (líneas / huesos)
+    for start_idx, end_idx in POSE_CONNECTIONS:
+        pt1 = landmarks[start_idx]
+        pt2 = landmarks[end_idx]
+        
+        # Filtro de visibilidad básica
+        if pt1.visibility > 0.4 and pt2.visibility > 0.4:
+            x1, y1 = int(pt1.x * w), int(pt1.y * h)
+            x2, y2 = int(pt2.x * w), int(pt2.y * h)
+            cv2.line(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)  # Línea amarilla
 
+    # 2. Dibujar nodos (círculos / articulaciones)
+    for idx, lm in enumerate(landmarks):
+        if idx in [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28] and lm.visibility > 0.4:
+            cx, cy = int(lm.x * w), int(lm.y * h)
+            cv2.circle(frame, (cx, cy), 4, (0, 0, 255), -1)          # Punto rojo
+            cv2.circle(frame, (cx, cy), 6, (255, 255, 255), 1)        # Borde blanco
 
-def main():
-    cfg = load_config()
+def run_pipeline(video_path=0):
+    camera = CameraInputAdapter(source=video_path)
+    calculator = KinematicCalculator()
+    fsm = FallStateMachine(immobility_threshold_sec=5.0, angle_fall_threshold=35.0)
 
-    app_cfg = cfg["app"]
-    mqtt_cfg = cfg["mqtt"]
-    pose_cfg = cfg["pose"]
-
-    camera = CameraInput(
-        camera_index=int(app_cfg["camera_index"]),
-        detection_conf=float(pose_cfg["min_detection_confidence"]),
-        tracking_conf=float(pose_cfg["min_tracking_confidence"]),
-    )
-
-    mqtt = MqttPublisher(
-        broker=mqtt_cfg["broker"],
-        port=int(mqtt_cfg["port"]),
-        topic=mqtt_cfg["topic"],
-        client_id=mqtt_cfg["client_id"],
-        username=mqtt_cfg.get("username", None) or None,
-        password=mqtt_cfg.get("password", None) or None,
-    )
-
-    mqtt.connect()
-
-    state_machine = FallStateMachine(
-        alert_threshold=float(app_cfg["alert_threshold"]),
-        emergency_threshold=float(app_cfg["emergency_threshold"]),
-        alert_timeout_seconds=float(app_cfg["alert_timeout_seconds"]),
-        emergency_timeout_seconds=float(app_cfg["emergency_timeout_seconds"]),
-    )
-
-    fps = int(app_cfg["fps"])
-    frame_interval = 1.0 / fps
-    last_time = time.time()
+    print(f"[*] Iniciando procesamiento sobre: {video_path}")
+    prev_time = time.monotonic()
+    is_video_file = not isinstance(video_path, int)
+    video_fps = float(camera.cap.get(cv2.CAP_PROP_FPS)) if is_video_file else 25.0
+    if not math.isfinite(video_fps) or video_fps <= 0:
+        video_fps = 25.0
+    video_frame_index = 0
 
     while True:
-        frame = camera.read_frame()
-        if frame is None:
+        ret, landmarks, frame = camera.get_frame_landmarks()
+        if not ret:
+            print("[*] Fin del video o flujo desconectado.")
             break
 
-        landmarks = camera.detect_pose(frame)
-        risk_score, angles = detect_fall_risk(landmarks)
-        state = state_machine.update(risk_score)
+        processing_time = time.monotonic()
+        fps = 1.0 / (processing_time - prev_time) if (processing_time - prev_time) > 0 else 0.0
+        prev_time = processing_time
 
-        payload = {
-            "timestamp": time.time(),
-            "state": state.value,
-            "risk_score": risk_score,
-            "angles": angles,
-            "landmarks_detected": bool(landmarks),
-        }
-        mqtt.publish_event(payload)
+        if is_video_file:
+            current_time = video_frame_index / video_fps
+            video_frame_index += 1
+        else:
+            current_time = processing_time
 
-        cv2.putText(
-            frame,
-            f"State: {state.value}",
-            (20, 30),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.8,
-            (0, 255, 0),
-            2,
-        )
-        cv2.putText(
-            frame,
-            f"Risk: {risk_score:.2f}",
-            (20, 60),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.8,
-            (0, 255, 255),
-            2,
-        )
-        cv2.imshow("Fall Detection Edge", frame)
+        state_label = "BASAL"
+        floor_timer_text = ""
 
-        elapsed = time.time() - last_time
-        if elapsed < frame_interval:
-            time.sleep(frame_interval - elapsed)
-        last_time = time.time()
+        # Validar si el esqueleto detectado tiene el tronco realmente visible (evitar fantasmas)
+        # Validar si el esqueleto detectado tiene proporciones humanas reales
+        valid_pose = False
+        if landmarks:
+            # Puntos clave del tronco
+            sh_l, sh_r = landmarks[11], landmarks[12]
+            hip_l, hip_r = landmarks[23], landmarks[24]
 
-        if cv2.waitKey(1) & 0xFF == ord("q"):
+            # 1. Verificar visibilidad mínima del tronco
+            vis_ok = all(pt.visibility > 0.5 for pt in [sh_l, sh_r, hip_l, hip_r])
+
+            # 2. Calcular longitud normalizada del torso (distancia hombros-caderas)
+            mid_sh_y = (sh_l.y + sh_r.y) / 2.0
+            mid_hip_y = (hip_l.y + hip_r.y) / 2.0
+            mid_sh_x = (sh_l.x + sh_r.x) / 2.0
+            mid_hip_x = (hip_l.x + hip_r.x) / 2.0
+
+            torso_length = ((mid_hip_x - mid_sh_x)**2 + (mid_hip_y - mid_sh_y)**2)**0.5
+
+            # Un torso humano real debe medir al menos 8% del campo visual (0.08)
+            if vis_ok and torso_length >= 0.08:
+                valid_pose = True
+
+        if valid_pose:
+            # Dibujar el esqueleto solo sobre una persona real
+            draw_skeleton(frame, landmarks)
+
+            mid_shoulder = [mid_sh_x, mid_sh_y]
+            mid_hip = [mid_hip_x, mid_hip_y]
+
+            angle = calculator.calculate_spine_angle(mid_shoulder, mid_hip)
+            state, trigger = fsm.process_frame_data(angle, current_time=current_time)
+            state_label = state.value
+
+            if fsm.state == SystemState.VERIFICACION and fsm.time_entered_floor is not None:
+                elapsed = current_time - fsm.time_entered_floor
+                floor_timer_text = (
+                    f" | En suelo: {elapsed:.1f}s / "
+                    f"{fsm.immobility_threshold_sec:.1f}s"
+                )
+
+            color = (0, 255, 0) if state_label == "BASAL" else (0, 0, 255)
+            cv2.putText(frame, f"FSM: {state_label}{floor_timer_text} | Angulo: {int(angle)} deg | FPS: {int(fps)}", 
+                        (20, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+        else:
+            state, _ = fsm.process_frame_data(None, current_time=current_time)
+            state_label = state.value
+
+            if fsm.state == SystemState.VERIFICACION and fsm.time_entered_floor is not None:
+                elapsed = current_time - fsm.time_entered_floor
+                floor_timer_text = (
+                    f" | En suelo: {elapsed:.1f}s / "
+                    f"{fsm.immobility_threshold_sec:.1f}s"
+                )
+
+            cv2.putText(frame, f"Pose no detectada | FSM: {state_label}{floor_timer_text}", (20, 30), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (128, 128, 128), 2)
+
+        cv2.imshow("Monitoreo Edge AI - Depuracion", frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'):
             break
 
-    mqtt.disconnect()
     camera.release()
     cv2.destroyAllWindows()
 
-
 if __name__ == "__main__":
-    main()
+    run_pipeline("data/chute02/cam2.avi")

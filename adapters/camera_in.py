@@ -1,81 +1,68 @@
+import os
+import urllib.request
 import cv2
 import mediapipe as mp
 
+# Importación directa desde mediapipe.tasks
+BaseOptions = mp.tasks.BaseOptions
+PoseLandmarker = mp.tasks.vision.PoseLandmarker
+PoseLandmarkerOptions = mp.tasks.vision.PoseLandmarkerOptions
+VisionRunningMode = mp.tasks.vision.RunningMode
 
-class CameraInput:
-    def __init__(self, camera_index=0, detection_conf=0.5, tracking_conf=0.5):
-        self.cap = cv2.VideoCapture(camera_index)
-        self.pose = mp.solutions.pose.Pose(
-            static_image_mode=False,
-            model_complexity=1,
-            smooth_landmarks=True,
-            min_detection_confidence=detection_conf,
-            min_tracking_confidence=tracking_conf,
+MODEL_URL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
+MODEL_PATH = os.path.join(os.path.dirname(__file__), "..", "config", "pose_landmarker_lite.task")
+
+class CameraInputAdapter:
+    def __init__(self, source=0, model_complexity=0):
+        """
+        source: 0 para webcam o ruta a video (ej. 'data/chute01/cam1.avi')
+        model_complexity: Se mantiene por compatibilidad hacia atrás
+        """
+        self.source = source
+        self.cap = cv2.VideoCapture(self.source)
+
+        # Descarga del modelo pose_landmarker_lite (~9 MB) si no existe
+        if not os.path.exists(MODEL_PATH):
+            print("[*] Descargando modelo ligero MediaPipe Pose (~9 MB)...")
+            os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
+            urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+            print("[*] Modelo descargado exitosamente.")
+
+        # Opciones del detector de pose
+        options = PoseLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=MODEL_PATH),
+            running_mode=VisionRunningMode.IMAGE,
+            num_poses=1,
+            min_pose_detection_confidence=0.75,
+            min_pose_presence_confidence=0.75,
+            min_tracking_confidence=0.7
         )
+        self.detector = PoseLandmarker.create_from_options(options)
 
-    def read_frame(self):
-        ok, frame = self.cap.read()
-        if not ok:
-            return None
-        return frame
+    def get_frame_landmarks(self):
+        """
+        Lee el cuadro, extrae las articulaciones y descarta el buffer en RAM (Privacidad Cero-Disco).
+        """
+        ret, frame = self.cap.read()
+        if not ret:
+            return False, None, None
 
-    def detect_pose(self, frame):
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = self.pose.process(rgb)
+        # Conversión a formato MediaPipe Image
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
 
-        if not results.pose_landmarks:
-            return {}
+        # Inferencia local en CPU
+        detection_result = self.detector.detect(mp_image)
 
-        landmarks = results.pose_landmarks.landmark
-        labels = [
-            "nose",
-            "left_eye_inner",
-            "left_eye",
-            "left_eye_outer",
-            "right_eye_inner",
-            "right_eye",
-            "right_eye_outer",
-            "left_ear",
-            "right_ear",
-            "mouth_left",
-            "mouth_right",
-            "left_shoulder",
-            "right_shoulder",
-            "left_elbow",
-            "right_elbow",
-            "left_wrist",
-            "right_wrist",
-            "left_pinky",
-            "right_pinky",
-            "left_index",
-            "right_index",
-            "left_thumb",
-            "right_thumb",
-            "left_hip",
-            "right_hip",
-            "left_knee",
-            "right_knee",
-            "left_ankle",
-            "right_ankle",
-            "left_heel",
-            "right_heel",
-            "left_foot_index",
-            "right_foot_index",
-        ]
+        # Liberación inmediata de memoria volátil
+        del rgb_frame
+        del mp_image
 
-        body = {}
-        for idx, label in enumerate(labels):
-            if idx < len(landmarks):
-                lm = landmarks[idx]
-                body[label] = {
-                    "x": lm.x,
-                    "y": lm.y,
-                    "z": lm.z,
-                    "visibility": getattr(lm, "visibility", 0.0),
-                }
+        landmarks = None
+        if detection_result.pose_landmarks and len(detection_result.pose_landmarks) > 0:
+            landmarks = detection_result.pose_landmarks[0]
 
-        return body
+        return True, landmarks, frame
 
     def release(self):
         self.cap.release()
-        cv2.destroyAllWindows()
