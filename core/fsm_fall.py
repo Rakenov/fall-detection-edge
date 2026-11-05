@@ -1,59 +1,60 @@
+import time
 from enum import Enum
 
-
-class FallState(str, Enum):
-    BASAL = "basal"
-    ALERT = "alerta"
-    EMERGENCY = "emergencia"
-
+class SystemState(Enum):
+    BASAL = "BASAL"                      # Monitoreo normal
+    ALERTA = "ALERTA_CINEMATICA"         # Caída brusca detectada
+    VERIFICACION = "VERIFICACION"       # En el suelo esperando ventana de tiempo
+    EMERGENCIA = "EMERGENCIA_DISPARADA"  # Inmovilidad prolongada confirmada
 
 class FallStateMachine:
-    def __init__(
-        self,
-        alert_threshold=0.50,
-        emergency_threshold=0.80,
-        alert_timeout_seconds=5,
-        emergency_timeout_seconds=10,
-    ):
-        self.state = FallState.BASAL
-        self.alert_threshold = alert_threshold
-        self.emergency_threshold = emergency_threshold
-        self.alert_timeout_seconds = alert_timeout_seconds
-        self.emergency_timeout_seconds = emergency_timeout_seconds
+    def __init__(self, immobility_threshold_sec=10.0, angle_fall_threshold=35.0):
+        self.state = SystemState.BASAL
+        self.immobility_threshold_sec = immobility_threshold_sec
+        self.angle_fall_threshold = angle_fall_threshold
+        
+        self.time_entered_floor = None
+        self.emergency_reported = False
 
-        self.entered_state_at = 0.0
-        self.last_transition = 0.0
+    def process_frame_data(self, spine_angle, is_person_moving=False):
+        """
+        Evalúa el estado actual según el ángulo espinal y el movimiento.
+        Retorna el estado actual del sistema y un flag si hay emergencia activa.
+        """
+        current_time = time.time()
+        trigger_alarm = False
 
-    def update(self, risk_score, now=None):
-        import time
+        is_horizontal = spine_angle <= self.angle_fall_threshold
 
-        now = time.time() if now is None else now
+        if self.state == SystemState.BASAL:
+            if is_horizontal:
+                # Transición a Alerta -> Verificación
+                self.state = SystemState.VERIFICACION
+                self.time_entered_floor = current_time
+                self.emergency_reported = False
+                print(f"[{time.strftime('%X')}] Colapso detectado. Iniciando ventana de verificación...")
 
-        if risk_score < self.alert_threshold:
-            self.state = FallState.BASAL
-            self.entered_state_at = now
-            return self.state
+        elif self.state == SystemState.VERIFICACION:
+            # Si el usuario recupera la verticalidad (se levanta)
+            if not is_horizontal:
+                self.state = SystemState.BASAL
+                self.time_entered_floor = None
+                print(f"[{time.strftime('%X')}] Usuario se incorporó. Alarma cancelada (Falso positivo evitado).")
+            else:
+                elapsed_floor_time = current_time - self.time_entered_floor
+                
+                # Si supera el tiempo de espera en el piso (ej. 10 s)
+                if elapsed_floor_time >= self.immobility_threshold_sec:
+                    self.state = SystemState.EMERGENCIA
+                    trigger_alarm = True
+                    print(f"[{time.strftime('%X')}] EMERGENCIA: Inmovilidad de {int(elapsed_floor_time)}s confirmada.")
 
-        if risk_score >= self.emergency_threshold:
-            self.state = FallState.EMERGENCY
-            self.entered_state_at = now
-            return self.state
+        elif self.state == SystemState.EMERGENCIA:
+            # Si se levantó después del disparo de la emergencia
+            if not is_horizontal:
+                self.state = SystemState.BASAL
+                self.time_entered_floor = None
+                self.emergency_reported = False
+                print(f"[{time.strftime('%X')}] Sistema restablecido a estado BASAL.")
 
-        if risk_score >= self.alert_threshold:
-            if self.state == FallState.BASAL:
-                self.state = FallState.ALERT
-                self.entered_state_at = now
-            elif self.state == FallState.ALERT:
-                if (now - self.entered_state_at) >= self.alert_timeout_seconds:
-                    self.state = FallState.EMERGENCY
-                    self.entered_state_at = now
-            return self.state
-
-        return self.state
-
-    def to_dict(self):
-        return {
-            "state": self.state.value,
-            "alert_threshold": self.alert_threshold,
-            "emergency_threshold": self.emergency_threshold,
-        }
+        return self.state, trigger_alarm
