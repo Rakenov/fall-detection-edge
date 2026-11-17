@@ -4,6 +4,8 @@ import cv2
 from adapters.camera_in import CameraInputAdapter
 from core.kinematics import KinematicCalculator
 from core.fsm_fall import FallStateMachine, SystemState
+import configparser
+from adapters.telegram_out import TelegramNotifier
 
 # Definición de las aristas del grafo corporal (pares de índices de MediaPipe)
 POSE_CONNECTIONS = [
@@ -49,6 +51,15 @@ def run_pipeline(video_path=0):
     if not math.isfinite(video_fps) or video_fps <= 0:
         video_fps = 25.0
     video_frame_index = 0
+
+    config = configparser.ConfigParser()
+    config.read('config/settings.ini')
+
+    notifier = TelegramNotifier(
+        bot_token=config['TELEGRAM']['bot_token'], 
+        chat_id=config['TELEGRAM']['chat_id']
+)
+    alerta_enviada = False
 
     while True:
         ret, landmarks, frame = camera.get_frame_landmarks()
@@ -127,6 +138,21 @@ def run_pipeline(video_path=0):
             cv2.putText(frame, f"Pose no detectada | FSM: {state_label}{floor_timer_text}", (20, 30), 
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (128, 128, 128), 2)
 
+        if state == SystemState.EMERGENCIA and not alerta_enviada:
+            mensaje = (
+                "*ALERTA MÉDICA CRÍTICA*\n\n"
+                "Se ha detectado una caída prolongada (inmovilidad confirmada). "
+                "Por favor, asista de inmediato."
+            )
+            notifier.send_alert(mensaje)
+            alerta_enviada = True
+        elif state == SystemState.BASAL and alerta_enviada:
+            notifier.send_alert(
+                "*FALSA ALARMA / RECUPERACIÓN* \n\n"
+                "El sujeto ha recuperado la verticalidad."
+            )
+            alerta_enviada = False
+
         cv2.imshow("Monitoreo Edge AI - Depuracion", frame)
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
@@ -135,4 +161,4 @@ def run_pipeline(video_path=0):
     cv2.destroyAllWindows()
 
 if __name__ == "__main__":
-    run_pipeline("data/chute02/cam2.avi")
+    run_pipeline("data/kaggle/fall_0001.mp4")  
