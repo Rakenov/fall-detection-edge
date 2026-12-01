@@ -16,3 +16,4 @@ data/
 *.mp4
 *.zip
 *.task
+config/settings.ini
