@@ -1,1 +1,1 @@
-# Fall Detection Edge package
+# Núcleo de lógica de negocio (hexagonal)

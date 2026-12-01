@@ -1,0 +1,22 @@
+# Instalar: sudo cp deploy/fall-detector.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now fall-detector
+[Unit]
+Description=Fall Detection Edge AI
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=pi
+WorkingDirectory=/home/pi/fall-detection-edge
+ExecStart=/home/pi/fall-detection-edge/.venv/bin/python main.py --headless --picamera
+Restart=always
+RestartSec=5
+# Si el lazo principal se congela >30 s, systemd lo mata y lo reinicia (RF-12)
+WatchdogSec=30
+# Margen para descargar el modelo la primera vez
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

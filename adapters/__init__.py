@@ -1,1 +1,1 @@
-# Adapters package
+# Adaptadores de entrada/salida

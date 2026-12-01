@@ -1,11 +1,14 @@
-# Python gitignore for generated files
+# Python
 __pycache__/
 *.py[cod]
 *.so
-.env
 .venv/
 venv/
 .pytest_cache/
+# Secretos y datos locales
+.env
+config/settings.ini
+logs/
 *.log
 .DS_Store
 data/

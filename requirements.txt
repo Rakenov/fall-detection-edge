@@ -4,3 +4,4 @@ numpy>=1.24.0
 paho-mqtt>=1.6.1
 requests>=2.31.0
 pytest>=7.4.0
+# Solo en Raspberry Pi (cámara CSI): sudo apt install python3-picamera2
