@@ -34,3 +34,13 @@ def rss_mb():
         return pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
     except (OSError, ValueError, IndexError):
         return None
+
+def health_line(
+    fps: float,
+    temp_c: float | None,
+    rss_mb: float | None,
+    pending_alerts: int = 0,
+) -> str:
+    temp_part = f"{temp_c:.1f}C" if temp_c is not None else "None"
+    rss_part = f"{rss_mb:.1f}MB" if rss_mb is not None else "None"
+    return f"HEALTH fps={fps:.1f} temp={temp_part} rss={rss_part} pending={pending_alerts}"

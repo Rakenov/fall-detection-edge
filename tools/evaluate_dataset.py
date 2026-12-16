@@ -83,6 +83,70 @@ def main():
         csv.writer(f).writerows([["video", "clase", "alarma", "resultado", "fps"], *rows])
     print(f"Detalle por video en {args.out} (útil para la prueba de Wilcoxon).")
 
+def confusion_metrics(counts: dict[str, int]) -> dict[str, float]:
+    tp = counts.get("TP", 0)
+    fn = counts.get("FN", 0)
+    fp = counts.get("FP", 0)
+    tn = counts.get("TN", 0)
+
+    sens = tp / (tp + fn) if (tp + fn) else float("nan")
+    spec = tn / (tn + fp) if (tn + fp) else float("nan")
+    prec = tp / (tp + fp) if (tp + fp) else float("nan")
+    if prec == prec and sens == sens and (prec + sens) > 0:
+        f1 = 2 * prec * sens / (prec + sens)
+    else:
+        f1 = float("nan")
+
+    return {
+        "sensibilidad": sens,
+        "especificidad": spec,
+        "precision": prec,
+        "f1": f1,
+ 
+    }
+RUNNERS = {
+    "pose": run_video,
+}
+
+def run_gmm_video(path, settings):
+    import cv2
+    from core.baseline_gmm import GmmDetectionPipeline
+    from core.fsm_fall import FsmConfig, SystemState
+
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise RuntimeError(f"No se pudo abrir el video: {path}")
+
+    fps_src = cap.get(cv2.CAP_PROP_FPS) or 15.0
+    warmup = settings.get("gmm", "warmup_frames", 10) if hasattr(settings, "get") else 10
+    pipe = GmmDetectionPipeline(FsmConfig(), warmup_frames=warmup)
+
+    alarm = False
+    frames = 0
+    t_s = 0.0
+    t0 = time.perf_counter()
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        out = pipe.process(frame, t_s)
+        if getattr(out, "alarm", False):
+            alarm = True
+        frames += 1
+        t_s += 1.0 / fps_src
+
+    elapsed = max(time.perf_counter() - t0, 1e-9)
+    cap.release()
+    state = SystemState.ALARMA if alarm else SystemState.NORMAL
+    return alarm, state, frames / elapsed
+
+
+RUNNERS = {
+    "pose": run_video,
+    "gmm": run_gmm_video,
+}
+
 
 if __name__ == "__main__":
     main()
