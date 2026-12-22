@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
 # Secretos y datos locales
 .env
 config/settings.ini
@@ -16,4 +17,3 @@ data/
 *.mp4
 *.zip
 *.task
-config/settings.ini

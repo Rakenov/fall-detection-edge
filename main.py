@@ -1,4 +1,3 @@
-
 """
 Punto de entrada del sistema de detección de caídas Edge AI.
 
@@ -70,10 +69,10 @@ def wait_for_telegram_callbacks():
     el hilo principal.
 
     Durante la espera:
-        - Telegram continúa recibiendo respuestas.
-        - MQTT permanece conectado.
-        - AlertDispatcher continúa procesando eventos.
-        - Se mantiene el watchdog de systemd.
+- Telegram continúa recibiendo respuestas.
+- MQTT permanece conectado.
+- AlertDispatcher continúa procesando eventos.
+- Se mantiene el watchdog de systemd.
 
     Si la entrada estándar no está disponible, termina
     la espera mediante EOFError.
@@ -137,6 +136,7 @@ def run_pipeline(
     settings: Settings,
     headless=False,
     use_picamera=False,
+    pace=False,
 ):
     """
     Ejecuta el sistema completo de detección.
@@ -144,10 +144,10 @@ def run_pipeline(
     En cámaras reales, funciona continuamente.
 
     En videos pregrabados, al llegar al final:
-        1. Libera la cámara.
-        2. Mantiene Telegram y MQTT activos.
-        3. Espera respuestas del cuidador.
-        4. Se cierra al presionar ENTER.
+1. Libera la cámara.
+2. Mantiene Telegram y MQTT activos.
+3. Espera respuestas del cuidador.
+4. Se cierra al presionar ENTER.
     """
 
     # --------------------------------------------------------
@@ -432,6 +432,19 @@ def run_pipeline(
 
     frames = 0
 
+    video_fps = 0.0
+    if pace and not is_live:
+        cap_obj = getattr(camera, "cap", None)
+        if cap_obj is not None and hasattr(cap_obj, "get"):
+            video_fps = float(cap_obj.get(cv2.CAP_PROP_FPS) or 0.0)
+        if video_fps <= 1.0 or video_fps > 120.0:
+            video_fps = float(settings.get("app", "fps", 15) or 15)
+    frame_period = (
+        (1.0 / video_fps)
+        if (pace and not is_live and video_fps > 0)
+        else 0.0
+    )
+
     # Indica que el procesamiento terminó normalmente
     # porque acabó un archivo de video o se presionó Q.
     video_finished = False
@@ -444,7 +457,8 @@ def run_pipeline(
 
         while True:
 
-            now = time.monotonic()
+            frame_start = time.monotonic()
+            now = frame_start
 
             # Watchdog de systemd
             if now - last_wd >= WATCHDOG_INTERVAL_S:
@@ -687,6 +701,12 @@ def run_pipeline(
                     res.frame,
                 )
 
+                if frame_period > 0.0:
+                    elapsed = time.monotonic() - frame_start
+                    remaining = frame_period - elapsed
+                    if remaining > 0.0:
+                        time.sleep(remaining)
+
                 key = cv2.waitKey(1) & 0xFF
 
                 if key == ord("q"):
@@ -806,6 +826,12 @@ def main():
     )
 
     ap.add_argument(
+        "--pace",
+        action="store_true",
+        help="Respetar el ritmo de FPS del video solo para demos/grabación",
+    )
+
+    ap.add_argument(
         "--picamera",
         action="store_true",
         help="Utilizar cámara CSI de Raspberry Pi (picamera2)",
@@ -865,6 +891,7 @@ def main():
         settings,
         headless=headless,
         use_picamera=args.picamera,
+        pace=args.pace,
     )
 
 
